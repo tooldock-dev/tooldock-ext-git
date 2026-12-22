@@ -128,6 +128,16 @@
     <span id="stNotice" class="notice"></span>
   </footer>
 
+  <!-- 執行中的操作與結果（提交、推送、拉取等） -->
+  <div id="work" role="status" aria-live="polite" hidden>
+    <span class="spin"></span><span class="ri"></span>
+    <div class="b"><div class="t"></div><div class="m"><span class="p"></span><span class="d"></span></div></div>
+    <span class="el" aria-hidden="true"></span>
+    <button class="secondary sm" data-work="cancel" hidden>取消</button>
+    <button class="secondary sm" data-work="output" hidden>查看輸出</button>
+    <button class="ib sm" data-work="close" title="關閉" hidden>✕</button>
+  </div>
+
   <div id="ctxMenu" class="menu" hidden></div>
 
   <div id="sshPanel" hidden>

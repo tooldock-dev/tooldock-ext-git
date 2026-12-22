@@ -33,7 +33,7 @@
 }
 
 html, body { height: 100%; }
-body { display: grid; grid-template-columns: var(--side-w) 4px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; overflow: hidden; margin: 0; }
+body { display: grid; grid-template-columns: min(var(--side-w), 60vw) 4px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; overflow: hidden; margin: 0; }
 button.sm { min-height: 24px; padding: 0 8px; font-size: 12px; }
 .hidden { display: none !important; }
 
@@ -47,7 +47,7 @@ button.sm { min-height: 24px; padding: 0 8px; font-size: 12px; }
 .menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; min-width: 200px; max-width: 420px; max-height: 70vh; overflow-y: auto; padding: 4px; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, .3); }
 .menu.right { left: auto; right: 0; }
 .menu[hidden] { display: none; }
-.menu .item { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; padding: 4px 10px; background: transparent; color: var(--fg); border: 0; border-radius: 4px; text-align: left; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.menu .item { display: block; width: 100%; min-height: 28px; padding: 4px 10px; line-height: 20px; background: transparent; color: var(--fg); border: 0; border-radius: 4px; text-align: left; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .menu .item:hover:not(:disabled) { background: var(--bg-hover); }
 .menu .item:disabled { opacity: .45; }
 .menu .item.danger { color: var(--err); }
@@ -57,8 +57,12 @@ button.sm { min-height: 24px; padding: 0 8px; font-size: 12px; }
 
 /* 側欄 */
 #side { display: flex; flex-direction: column; min-height: 0; background: var(--bg-elevated); border-right: 1px solid var(--border); }
-#repoBar { display: flex; gap: 4px; align-items: center; padding: 8px 8px 6px; }
-#repoSel { flex: 1; min-width: 0; height: 28px; font-size: 13px; }
+#side { min-width: 0; }
+/* 選單從側欄左緣往右展開：靠右對齊時，名稱太長或側欄太窄會超出視窗左邊 */
+#repoBar .menu-wrap { position: static; }
+#repoBar .menu { left: 8px; right: auto; width: max-content; max-width: min(420px, calc(100vw - 16px)); }
+#repoBar { position: relative; display: flex; gap: 4px; align-items: center; padding: 8px 8px 6px; }
+#repoSel { flex: 1; min-width: 0; text-overflow: ellipsis; height: 28px; font-size: 13px; }
 #sideTabs { display: flex; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--border); }
 #sideTabs button { padding: 6px 10px; background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--fg-muted); font-size: 12px; }
 #sideTabs button.on { color: var(--fg-strong); border-bottom-color: var(--accent); }
@@ -122,8 +126,8 @@ button.sm { min-height: 24px; padding: 0 8px; font-size: 12px; }
 #banner.info { background: rgba(14, 122, 211, .12); }
 #banner.ok { background: rgba(63, 185, 80, .14); }
 #banner[hidden] { display: none; }
-#banner .msg { flex: 1; }
-#banner .acts { display: flex; gap: 6px; }
+#banner .msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#banner .acts { flex: none; display: flex; gap: 6px; }
 
 #tabs { display: flex; overflow-x: auto; min-height: 32px; background: var(--bg-elevated); border-bottom: 1px solid var(--border); scrollbar-width: thin; }
 #tabs:empty { display: none; }
@@ -163,7 +167,7 @@ button.sm { min-height: 24px; padding: 0 8px; font-size: 12px; }
 .crow .when { flex: none; width: 82px; color: var(--fg-muted); font-size: 11.5px; text-align: right; }
 .crow .sha { flex: none; width: 58px; color: var(--fg-faint); font-family: var(--mono); font-size: 11px; text-align: right; }
 .crow.head .subj { font-weight: 600; }
-.ref { flex: none; display: inline-flex; align-items: center; gap: 3px; max-width: 200px; padding: 0 6px; border-radius: 3px; font-size: 11px; line-height: 17px; overflow: hidden; text-overflow: ellipsis; border: 1px solid transparent; }
+.ref { flex: 0 1 auto; display: inline-block; min-width: 32px; max-width: 200px; white-space: nowrap; padding: 0 6px; border-radius: 3px; font-size: 11px; line-height: 17px; overflow: hidden; text-overflow: ellipsis; border: 1px solid transparent; }
 .ref.local { background: rgba(63, 185, 80, .16); color: var(--ok); border-color: rgba(63, 185, 80, .35); }
 .ref.local.head { background: var(--ok); color: #fff; font-weight: 600; }
 .ref.remote { background: rgba(88, 166, 255, .14); color: var(--info); }
@@ -299,7 +303,7 @@ button.sm { min-height: 24px; padding: 0 8px; font-size: 12px; }
 #modal[hidden] { display: none; }
 #modalBox { display: flex; flex-direction: column; gap: 10px; width: min(520px, 92vw); padding: 16px; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: 0 12px 32px rgba(0, 0, 0, .35); }
 #modalTitle { color: var(--fg-strong); font-weight: 600; font-size: 14px; }
-#modalDesc { color: var(--fg-muted); font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; }
+#modalDesc { color: var(--fg-muted); font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 #modalDesc:empty { display: none; }
 #modalFields { display: flex; flex-direction: column; gap: 10px; }
 .fld { display: flex; flex-direction: column; gap: 4px; }
@@ -445,7 +449,8 @@ button.sm { min-height: 24px; padding: 0 8px; font-size: 12px; }
 #loading { position: fixed; inset: 0; z-index: 70; display: none; align-items: center; justify-content: center; cursor: progress; }
 #loading.on { display: flex; animation: loading-dim .2s .15s both; }
 #loading .card { display: flex; align-items: center; gap: 12px; min-width: 240px; max-width: min(520px, 86vw); padding: 14px 18px; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .3); animation: loading-in .2s .15s both; }
-#loading .t { color: var(--fg-strong); font-size: 13px; }
+#loading .card > div { min-width: 0; }
+#loading .t { color: var(--fg-strong); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #loading .d { margin-top: 2px; color: var(--fg-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #loading .d:empty { display: none; }
 #loading .spinner { flex: none; width: 18px; height: 18px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: loading-spin .8s linear infinite; }
@@ -453,3 +458,30 @@ button.sm { min-height: 24px; padding: 0 8px; font-size: 12px; }
 @keyframes loading-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @keyframes loading-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #loading .spinner { animation-duration: 2s; } }
+
+/* 執行中的操作與結果 */
+#work { position: fixed; right: 16px; bottom: 36px; z-index: 45; display: flex; align-items: center; gap: 10px; min-width: 260px; max-width: min(460px, calc(100vw - 32px)); padding: 10px 12px; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-left: 3px solid var(--accent); border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, .3); font-size: 12.5px; }
+#work[hidden] { display: none; }
+#work.run { animation: loading-in .2s .15s both; }
+#work.ok { border-left-color: var(--ok); }
+#work.err { border-left-color: var(--err); }
+#work .spin { width: 16px; height: 16px; }
+#work:not(.run) .spin, #work .ri:empty, #work .el:empty { display: none; }
+#work .ri { flex: none; width: 16px; text-align: center; font-weight: 700; color: var(--ok); }
+#work.err .ri { color: var(--err); }
+#work .b { flex: 1; min-width: 0; }
+#work .t { color: var(--fg-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#work.err .t { white-space: normal; overflow-wrap: anywhere; max-height: 8em; overflow-y: auto; }
+#work .m { display: flex; gap: 8px; color: var(--fg-muted); font-size: 11.5px; }
+#work .m span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#work .m span:empty { display: none; }
+#work .m .p { flex: 0 1 auto; max-width: 60%; }
+#work .m .d { flex: 1 1 0; }
+#work .el { flex: none; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+#work button { flex: none; }
+#commitBtn .spin { border-color: rgba(255, 255, 255, .4); border-top-color: currentColor; }
+#commitBtn.working, .tb.working { opacity: 1; cursor: progress; }
+.tb.working { background: var(--bg-active); }
+.tb.working .ic { width: 12px; height: 12px; border: 2px solid var(--fg-faint); border-top-color: var(--accent); border-radius: 50%; font-size: 0; animation: spin .8s linear infinite; }
+/* 上面設定的 display 會蓋過 hidden 屬性，要明確隱藏 */
+#work button[hidden], #cancelBtn[hidden], .chk[hidden], .menu .item[hidden] { display: none; }

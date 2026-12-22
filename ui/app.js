@@ -33,8 +33,9 @@ const st = {
   diffWs: false, // 比對時忽略空白
   diffWrap: true, // 比對時自動換行
   brFilter: '',
-  busy: null,
-  progress: null,
+  busy: null, // 後端正在執行的操作 { title }
+  progress: null, // 後端正在執行的網路操作 { title, text }，可以取消
+  op: null, // 畫面發起、等待結果中的操作 { title, after }（見 during）
   diffMode: 'sbs',
   msgTouched: false,
   targets: [], // 能接收 git-tool.project 的其他工具（程式碼編輯器等）
@@ -65,7 +66,7 @@ function notice(msg, kind = '') {
 
 /* ───────────── 載入中 ───────────── */
 // 啟動、切換儲存庫、重新整理時蓋住畫面並擋下鍵盤，讀取完成前不能操作，避免狀態錯亂。
-// （和 st.busy 不同：st.busy 是 git 指令執行中，顯示在狀態列，不擋畫面。）
+// （git 指令執行中不擋畫面，由下方〈執行中的操作〉的卡片顯示。）
 // 可以巢狀（例如啟動時順便開啟上次的儲存庫），全部離開才收起；離開時還原外層的說明文字。
 const loading = {
   depth: 1, // index.html 的 #loading 預設就是開著的：初始化完成前都算載入中
@@ -123,7 +124,7 @@ const AUTH_HELP = '登入方式：\n・HTTPS：在終端機對這個遠端執行
 
 function fail(err) {
   const e = errInfo(err);
-  notice(e.message, 'err');
+  showResult(e.message, e.code === 'CANCELED' ? '' : 'err');
   if (e.code === 'AUTH') {
     td.dialog.message({ type: 'warning', message: e.message, detail: AUTH_HELP, buttons: ['知道了'] }).catch(() => {});
   } else if (e.code === 'SSH_KEY' || e.code === 'SSH_HOST') {
@@ -277,14 +278,130 @@ function popup(items, x, y) {
 const contextMenu = (e, items) => { e.preventDefault(); e.stopPropagation(); popup(items, e.clientX, e.clientY); };
 const menuBelow = (el, items) => { const r = el.getBoundingClientRect(); popup(items, r.left, r.bottom + 4); };
 
-/* ───────────── 進度 ───────────── */
+/* ───────────── 執行中的操作 ───────────── */
+// 提交、推送等操作從按下去到畫面更新完，都要看得出「正在執行」：按鈕轉圈並停用、右下角的卡片顯示
+// 專案名稱、經過時間與 git 的進度，結束後顯示結果。很快就完成的操作（暫存等）不顯示，避免閃爍。
 
-function renderProgress() {
+const SLOW_MS = 400;
+const WORK_BTN = { 提交: '#commitBtn', 繼續: '#commitBtn', 推送: '[data-act="push"]', 拉取: '[data-act="pull"]', 擷取: '[data-act="fetch"]' };
+const work = {
+  since: 0, // 開始時間；0 = 閒置
+  timer: null,
+  blocked: false, // 執行中，暫停其他會修改儲存庫的操作
+  repo: '', // 操作開始時的專案
+  result: null, // { msg, kind, repo }
+  resultTimer: null,
+};
+const current = () => st.op || st.progress || st.busy;
+
+/** 執行 fn 期間顯示「正在<title>」；after：操作本身已完成，正在重新讀取畫面 */
+async function during(title, fn, { after = false } = {}) {
+  const prev = st.op;
+  st.op = { title, after };
+  if (!after) { hideResult(); notice(''); }
+  renderWork();
+  try { return await fn(); } finally { st.op = prev; renderWork(); }
+}
+/** 操作完成後更新畫面，更新完之前按鈕維持執行中 */
+const refreshAfter = (title) => during(title, refreshAll, { after: true });
+
+/** 有操作執行中時提示並回傳 true（鍵盤快捷鍵與其他工具送來的指令不受按鈕停用影響，要另外檢查） */
+function blocked() {
+  if (!work.blocked) return false;
+  notice(`正在${current().title}，完成後再操作`);
+  return true;
+}
+
+function hideResult() {
+  clearTimeout(work.resultTimer);
+  work.result = null;
+}
+
+/** 顯示操作結果（卡片與狀態列）；repoName：操作的是哪個專案 */
+function showResult(msg, kind = '', repoName = '') {
+  notice(msg, kind);
+  hideResult();
+  work.result = { msg, kind, repo: repoName };
+  work.resultTimer = setTimeout(() => { hideResult(); renderWork(); }, kind === 'err' ? 12000 : 4000);
+  renderWork();
+}
+
+function elapsedText(ms) {
+  const n = Math.floor(ms / 1000);
+  if (n < 2) return '';
+  return n < 60 ? `${n} 秒` : `${Math.floor(n / 60)} 分 ${n % 60} 秒`;
+}
+
+function renderWork() {
+  const w = current();
+  if (w && !work.since) {
+    work.since = Date.now();
+    work.repo = repo() ? repo().name : '';
+    work.timer = setInterval(renderWork, 200);
+  } else if (!w && work.since) {
+    work.since = 0;
+    clearInterval(work.timer);
+  }
+  const ms = w ? Date.now() - work.since : 0;
+  const was = work.blocked;
+  work.blocked = !!w && !!(st.op || st.progress || ms >= SLOW_MS);
+  renderProgress(ms);
+  renderWorkCard(w, ms);
+  renderEnabled();
+  if (was || work.blocked) renderCommitBtn();
+}
+
+function renderWorkCard(w, ms) {
+  const box = $('#work');
+  const res = work.result;
+  const running = work.blocked;
+  box.hidden = !running && !res;
+  if (box.hidden) return;
   const p = st.progress;
+  let title, detail;
+  if (running && !(w.after && res)) {
+    title = w.after ? '正在更新畫面…' : `正在${w.title}…`;
+    detail = (p && p.text) || (w.title === '提交' && !w.after && ms > 8000 ? '可能正在執行 Git hooks 或等待簽章' : '');
+  } else {
+    title = res.msg;
+    detail = running ? '正在更新畫面…' : '';
+  }
+  const name = running ? work.repo : res.repo;
+  box.className = running ? 'run' : res.kind;
+  // 內容沒變時不改寫，避免螢幕報讀重複朗讀
+  const put = (sel, text) => { const el = $(sel, box); if (el.textContent !== text) { el.textContent = text; el.title = text; } };
+  put('.t', title);
+  put('.p', name);
+  put('.d', detail);
+  put('.el', running ? elapsedText(ms) : '');
+  $('.ri', box).textContent = running ? '' : { ok: '✓', err: '!' }[res.kind] || '';
+  $('[data-work="cancel"]', box).hidden = !(running && p);
+  $('[data-work="output"]', box).hidden = running || res.kind !== 'err';
+  $('[data-work="close"]', box).hidden = running;
+}
+
+/** 執行中與沒有儲存庫時停用工具列、提交與切換專案 */
+function renderEnabled() {
+  const has = !!repo();
+  const w = current();
+  for (const b of $$('#toolbar button')) if (b.id !== 'outBtn') b.disabled = !has || work.blocked;
+  $('#commitBtn').disabled = work.blocked;
+  // 執行中不能切換專案，避免後續步驟落在別的專案；複製不屬於任何專案，可以繼續切換瀏覽
+  $('#repoSel').disabled = !st.repos.length || (work.blocked && w.title !== '複製儲存庫');
+  const on = work.blocked ? WORK_BTN[w.title] : '';
+  for (const sel of Object.values(WORK_BTN)) $(sel).classList.toggle('working', sel === on);
+  $('#msg').readOnly = on === '#commitBtn';
+}
+
+/** 狀態列的進度 */
+function renderProgress(ms = 0) {
+  const p = st.progress;
+  const w = current();
   const box = $('#stProgress');
-  if (!p && !st.busy) { box.hidden = true; return; }
-  box.hidden = false;
-  $('.t', box).textContent = p ? `${p.title}${p.text ? `：${p.text}` : '…'}` : `${st.busy.title}…`;
+  box.hidden = !w;
+  if (!w) return;
+  const el = elapsedText(ms);
+  $('.t', box).textContent = `${w.after ? '更新畫面' : w.title}${p && p.text ? `：${p.text}` : '…'}${el ? `（${el}）` : ''}`;
   $('.t', box).title = $('.t', box).textContent;
   $('#cancelBtn').hidden = !p;
 }
@@ -294,12 +411,30 @@ function renderProgress() {
 function renderRepoSel() {
   const sel = $('#repoSel');
   sel.innerHTML = st.repos.length
-    ? st.repos.map((r) => `<option value="${esc(r.id)}" ${r.id === st.rid ? 'selected' : ''} title="${esc(r.root)}">${esc(r.name)}</option>`).join('')
+    ? st.repos.map((r) => `<option value="${esc(r.id)}" ${r.id === st.rid ? 'selected' : ''} title="${esc(`${r.name}\n${r.root}`)}">${esc(C.ellipsis(r.name, 40))}</option>`).join('')
     : '<option value="">（尚未加入儲存庫）</option>';
-  sel.disabled = !st.repos.length;
   const r = repo();
-  $('#stRepo').textContent = r ? r.root : '';
+  sel.title = r ? `${r.name}\n${r.root}` : '切換儲存庫';
+  // 路徑靠右對齊（太長時省略開頭），開頭加上 LRM 讓「/」不會跑到最後面
+  $('#stRepo').textContent = r ? `\u200e${r.root}` : '';
   $('#stRepo').title = r ? r.root : '';
+  renderEnabled();
+}
+
+/** 清掉畫面上前一個專案的內容：新專案讀取完成前寧可空白，也不要讓人誤以為是目前的專案 */
+function clearRepoView(msg = '讀取中…') {
+  const empty = `<div class="empty-msg">${esc(msg)}</div>`;
+  for (const id of ['#changes', '#branches', '#stashes']) $(id).innerHTML = empty;
+  $('#chgCount').hidden = true;
+  $('#stashCount').hidden = true;
+  $('#brName').textContent = '…';
+  $('#branchBtn').title = '切換分支';
+  $('#brAb').textContent = '';
+  $('#pullCnt').textContent = '';
+  $('#pushCnt').textContent = '';
+  banner('');
+  renderCommitBox();
+  graphTab().view.reset(msg);
 }
 
 /** 切換儲存庫：一次只跑一個，連續切換會排隊依序處理，不會兩個儲存庫的資料混在一起 */
@@ -332,12 +467,18 @@ async function loadRepo(id) {
   $('#msg').value = '';
   $('#amend').checked = false;
   for (const t of [...st.tabs]) if (!t.fixed) closeTab(t.id, true);
+  closeMenus();
+  notice('');
+  hideResult();
+  renderWork();
   renderRepoSel();
-  await td.invoke('selectRepo', st.rid);
+  clearRepoView();
   updateLayout();
+  await td.invoke('selectRepo', st.rid);
   if (st.rid) {
     loading.step('讀取狀態、線圖與儲藏');
     await refreshAll();
+    if (!st.status || !st.log) clearRepoView('讀取失敗，請按右上角的「↻」重新整理。');
   }
 }
 
@@ -346,7 +487,7 @@ function updateLayout() {
   $('#welcome').hidden = has;
   $('#tabs').hidden = !has;
   for (const t of st.tabs) t.view.el.hidden = !has || t.id !== st.active;
-  $$('#toolbar button').forEach((b) => { if (b.id !== 'outBtn') b.disabled = !has; });
+  renderEnabled();
   if (!has) {
     $('#changes').innerHTML = '<div class="empty-msg">先加入或複製一個儲存庫。</div>';
     $('#branches').innerHTML = '';
@@ -741,21 +882,24 @@ async function refresh({ graph = false } = {}) {
         refreshAgain = false;
         graph = false;
         const rid = st.rid;
-        const s = await api('status');
-        if (rid !== st.rid) return;
-        st.status = s;
-        renderStatus();
-        if (g) {
-          const [stashes] = await Promise.all([api('stashes'), loadLog(), st.side === 'branches' ? loadBranches() : null]);
-          if (rid !== st.rid) return;
-          st.stashes = stashes;
-          if (st.side !== 'branches') st.branches = null;
-          renderStashes();
+        try {
+          const s = await api('status');
+          // 讀取途中切換了專案：丟掉舊的結果；切換時要求的重新整理（refreshAgain）仍要接著執行
+          if (rid !== st.rid) continue;
+          st.status = s;
+          renderStatus();
+          if (g) {
+            const [stashes] = await Promise.all([api('stashes'), loadLog(), st.side === 'branches' ? loadBranches() : null]);
+            if (rid !== st.rid) continue;
+            st.stashes = stashes;
+            if (st.side !== 'branches') st.branches = null;
+            renderStashes();
+          }
+          for (const t of st.tabs) if (t.view.onStatus) t.view.onStatus();
+        } catch (err) {
+          if (rid === st.rid) fail(err);
         }
-        for (const t of st.tabs) if (t.view.onStatus) t.view.onStatus();
-      } while (refreshAgain);
-    } catch (err) {
-      fail(err);
+      } while (refreshAgain && st.rid);
     } finally {
       refreshing = null;
     }
@@ -812,21 +956,34 @@ function renderBanner() {
 
 function renderCommitBox() {
   const s = st.status;
-  const btn = $('#commitBtn');
   const msg = $('#msg');
+  renderCommitBtn();
   if (s && s.state) {
-    btn.textContent = s.state === 'merge' ? '✓ 完成合併' : '✓ 繼續';
-    btn.title = s.state === 'merge' ? '提交合併結果' : `繼續${STATE_NAME[s.state] || ''}`;
     if (!st.msgTouched && s.mergeMessage && !msg.value) msg.value = s.mergeMessage;
     $('#amend').closest('label').hidden = true;
   } else {
-    const n = s ? s.staged.length : 0;
-    btn.textContent = n ? `✓ 提交 ${n} 個檔案` : '✓ 提交';
-    btn.title = `提交已暫存的變更（${IS_MAC ? '⌘' : 'Ctrl+'}Enter）${st.commitOpts.push ? '，完成後推送' : ''}`;
     $('#amend').closest('label').hidden = !s || s.noCommits;
   }
   msg.placeholder = s && s.branch ? `提交訊息（在 ${s.branch} 上提交，${IS_MAC ? '⌘' : 'Ctrl+'}Enter）\n第一行是摘要，空一行後寫詳細說明` : '提交訊息';
   renderMsgLen();
+}
+
+function renderCommitBtn() {
+  const s = st.status;
+  const btn = $('#commitBtn');
+  if (work.blocked && WORK_BTN[current().title] === '#commitBtn') {
+    if (!$('.spin', btn)) btn.innerHTML = '<span class="spin"></span>處理中…';
+    btn.title = `正在${current().title}`;
+    return;
+  }
+  if (s && s.state) {
+    btn.textContent = s.state === 'merge' ? '✓ 完成合併' : '✓ 繼續';
+    btn.title = s.state === 'merge' ? '提交合併結果' : `繼續${STATE_NAME[s.state] || ''}`;
+    return;
+  }
+  const n = s ? s.staged.length : 0;
+  btn.textContent = n ? `✓ 提交 ${n} 個檔案` : '✓ 提交';
+  btn.title = `提交已暫存的變更（${IS_MAC ? '⌘' : 'Ctrl+'}Enter）${st.commitOpts.push ? '，完成後推送' : ''}`;
 }
 
 /** 摘要（第一行）的字數：超過 72 時提示 */
@@ -1226,23 +1383,28 @@ async function commitFlow() {
   const msg = $('#msg').value;
   if (s.state) { await continueFlow(); return; }
   const amend = $('#amend').checked;
+  const rid = st.rid;
+  let all = false;
   if (!amend && !s.staged.length) {
     const others = s.unstaged.length + s.untracked.length;
     if (!others) { notice('沒有可以提交的變更'); return; }
     if (!await confirmBox(`沒有已暫存的變更。要暫存全部 ${others} 個變更後提交嗎？`, '全部暫存並提交')) return;
     if (!msg.trim()) { notice('請輸入提交訊息', 'err'); $('#msg').focus(); return; }
-    await api('stageAll');
+    all = true;
   }
   if (!amend && !msg.trim()) { notice('請輸入提交訊息', 'err'); $('#msg').focus(); return; }
   let pushAfter = false;
   try {
     const o = st.commitOpts;
-    const head = await api('commit', { message: msg, amend, noVerify: o.noVerify, signoff: o.signoff });
+    const head = await during('提交', async () => {
+      if (all) await api('stageAll', { id: rid });
+      return api('commit', { id: rid, message: msg, amend, noVerify: o.noVerify, signoff: o.signoff });
+    });
     rememberMsg(msg);
     $('#msg').value = '';
     $('#amend').checked = false;
     st.msgTouched = false;
-    notice(`已提交：${head}`, 'ok');
+    showResult(`已提交：${head}`, 'ok', work.repo);
     pushAfter = o.push;
   } catch (err) {
     if (errInfo(err).code === 'NO_IDENTITY') {
@@ -1251,9 +1413,10 @@ async function commitFlow() {
     }
     throw err;
   } finally {
-    await refreshAll();
+    await refreshAfter('提交');
   }
-  if (pushAfter) await pushFlow();
+  // 提交後切換到別的專案時不推送，避免推送到錯的專案
+  if (pushAfter && st.rid === rid) await pushFlow();
 }
 
 async function onAmendToggle() {
@@ -1268,11 +1431,11 @@ async function onAmendToggle() {
 async function continueFlow() {
   const s = st.status;
   try {
-    const r = await api('continue', { message: s.state === 'merge' ? $('#msg').value : '' });
+    const r = await during('繼續', () => api('continue', { message: s.state === 'merge' ? $('#msg').value : '' }));
     if (r.conflict) { await onConflict(r); return; }
     $('#msg').value = '';
     st.msgTouched = false;
-    notice(`${STATE_NAME[r.state] || ''}已完成`, 'ok');
+    showResult(`${STATE_NAME[r.state] || ''}已完成`, 'ok', work.repo);
   } catch (err) {
     if (errInfo(err).code === 'NO_IDENTITY') {
       if (await identityFlow('還沒有設定提交者的名稱與 email，設定後才能完成合併。')) await continueFlow();
@@ -1280,7 +1443,7 @@ async function continueFlow() {
     }
     throw err;
   } finally {
-    await refreshAll();
+    await refreshAfter('繼續');
   }
 }
 
@@ -1342,13 +1505,13 @@ async function withStash(title, fn) {
 
 async function fetchFlow(opts = {}) {
   try {
-    await api('fetch', opts);
-    notice(opts.pruneTags ? '已擷取，並刪除遠端已經不存在的標籤' : '已擷取最新的遠端提交', 'ok');
+    await during('擷取', () => api('fetch', opts));
+    showResult(opts.pruneTags ? '已擷取，並刪除遠端已經不存在的標籤' : '已擷取最新的遠端提交', 'ok', work.repo);
   } catch (err) {
     if (errInfo(err).code === 'NO_REMOTE') { if (await addRemoteFlow('這個儲存庫還沒有設定遠端。')) await fetchFlow(); return; }
     throw err;
   } finally {
-    await refreshAll();
+    await refreshAfter('擷取');
   }
 }
 
@@ -1378,10 +1541,10 @@ async function pullDialog() {
 
 async function pullFlow(opts = {}) {
   try {
-    const r = await withStash('拉取', () => api('pull', opts));
+    const r = await withStash('拉取', () => during('拉取', () => api('pull', opts)));
     if (!r) return;
     if (r.conflict) { await onConflict(r); return; }
-    notice(/Already up.to.date/i.test(r.output || '') ? '已經是最新的' : '已拉取遠端的提交', 'ok');
+    showResult(/Already up.to.date/i.test(r.output || '') ? '已經是最新的' : '已拉取遠端的提交', 'ok', work.repo);
   } catch (err) {
     const e = errInfo(err);
     if (e.code === 'NO_REMOTE') { if (await addRemoteFlow('這個儲存庫還沒有設定遠端。')) await pullFlow(opts); return; }
@@ -1390,12 +1553,12 @@ async function pullFlow(opts = {}) {
       return;
     }
     if (e.code === 'NOT_FF') {
-      notice(`${e.message}（設定「gitTool.pullMode」）`, 'err');
+      showResult(`${e.message}（設定「gitTool.pullMode」）`, 'err');
       return;
     }
     throw err;
   } finally {
-    await refreshAll();
+    await refreshAfter('拉取');
   }
 }
 
@@ -1437,9 +1600,9 @@ async function pushDialog() {
 
 async function pushFlow(opts = {}) {
   try {
-    const r = await api('push', opts);
+    const r = await during('推送', () => api('push', opts));
     const tags = r.tags ? '，也推送了所有標籤' : '';
-    notice(r.created ? `已推送並建立遠端分支 ${r.upstream}${tags}` : `已推送到 ${r.upstream}${tags}`, 'ok');
+    showResult(r.created ? `已推送並建立遠端分支 ${r.upstream}${tags}` : `已推送到 ${r.upstream}${tags}`, 'ok', work.repo);
   } catch (err) {
     const e = errInfo(err);
     if (e.code === 'NO_REMOTE') { if (await addRemoteFlow('這個儲存庫還沒有設定遠端，請輸入要推送到的遠端網址。')) await pushFlow(opts); return; }
@@ -1458,7 +1621,7 @@ async function pushFlow(opts = {}) {
     }
     throw err;
   } finally {
-    await refreshAll();
+    await refreshAfter('推送');
   }
 }
 
@@ -1589,12 +1752,17 @@ function tagItems(name, hash) {
 /* ───────────── 分支 ───────────── */
 
 async function ensureBranches() {
-  if (!st.branches) st.branches = await api('branches');
-  return st.branches;
+  if (st.branches) return st.branches;
+  const rid = st.rid;
+  const b = await api('branches');
+  if (rid === st.rid) st.branches = b;
+  return b;
 }
 
 async function loadBranches() {
+  const rid = st.rid;
   const [b] = await Promise.all([api('branches'), loadExtras()]);
+  if (rid !== st.rid) return;
   st.branches = b;
   renderBranches();
 }
@@ -2037,7 +2205,9 @@ function initTabs() {
 async function loadLog({ more = false } = {}) {
   const limit = Math.max(50, Number(setting('logLimit', 300)) || 300);
   st.logLimit = more ? st.logLimit + limit : Math.max(st.logLimit, limit);
+  const rid = st.rid;
   const r = await api('log', { limit: st.logLimit, all: st.graphAll, search: st.search || undefined });
+  if (rid !== st.rid) return;
   st.log = r;
   const g = graphTab();
   if (g) g.view.render();
@@ -2191,6 +2361,19 @@ class GraphView {
       const i = commits.findIndex((c) => c.hash === this.detailHash);
       if (i >= 0) { this.sel = i; this.markSel(); } else if (!this.detailKeep) this.closeDetail();
     }
+  }
+
+  /** 清掉前一個專案的提交、搜尋條件與內容面板 */
+  reset(msg) {
+    this.sel = -1;
+    this.closeDetail();
+    this.detail.innerHTML = '';
+    $('.q', this.el).value = '';
+    $('.q', this.el).placeholder = '搜尋訊息、作者、提交編號';
+    $('.qm', this.el).value = '';
+    $('.cnt', this.el).textContent = '';
+    this.list.innerHTML = `<div class="dnote">${esc(msg)}</div>`;
+    this.list.scrollTop = 0;
   }
 
   runSearch() {
@@ -3069,7 +3252,9 @@ async function compareRangeFlow(from, to) {
 /* ───────────── 子模組、工作樹 ───────────── */
 
 async function loadExtras() {
+  const rid = st.rid;
   const [subs, wts] = await Promise.all([api('submodules').catch(() => []), api('worktrees').catch(() => [])]);
+  if (rid !== st.rid) return;
   st.subs = subs;
   st.worktrees = wts;
 }
@@ -3403,6 +3588,7 @@ async function runCommand(command) {
   if (command === 'clone') return cloneFlow();
   if (command === 'addRepo') return addRepoFlow();
   if (!st.rid) { notice('請先選擇或加入儲存庫', 'err'); return; }
+  if (blocked()) return;
   if (command === 'pull') return pullFlow();
   if (command === 'push') return pushFlow();
   if (command === 'fetch') return fetchFlow();
@@ -3485,16 +3671,21 @@ async function setup() {
   };
   $('#branchBtn').onclick = (e) => branchMenu(e.currentTarget).catch(fail);
   $('#outBtn').onclick = () => toggleOutput().catch(fail);
-  $('#cancelBtn').onclick = () => td.invoke('cancel').catch(fail);
+  const cancel = () => td.invoke('cancel').catch(fail);
+  $('#cancelBtn').onclick = cancel;
+  $('[data-work="cancel"]').onclick = cancel;
+  $('[data-work="output"]').onclick = () => toggleOutput(true).catch(fail);
+  $('[data-work="close"]').onclick = () => { hideResult(); renderWork(); };
   $('#repoSel').onchange = (e) => selectRepo(e.target.value).catch(fail);
   for (const b of $$('#sideTabs button')) b.onclick = () => setSide(b.dataset.side);
-  $('#commitBtn').onclick = () => commitFlow().catch(fail);
+  const commit = () => { if (!blocked()) commitFlow().catch(fail); };
+  $('#commitBtn').onclick = commit;
   $('#amend').onchange = () => onAmendToggle().catch(fail);
   $('#msg').addEventListener('input', () => { st.msgTouched = true; renderMsgLen(); });
   $('#commitOpts').onclick = commitOptsMenu;
   $('#msgHist').onclick = msgHistMenu;
   $('#msg').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); commitFlow().catch(fail); }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); commit(); }
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -3508,8 +3699,8 @@ async function setup() {
     }
   });
 
-  td.on('progress', (p) => { st.progress = p; renderProgress(); });
-  td.on('busy', (b) => { st.busy = b; renderProgress(); });
+  td.on('progress', (p) => { st.progress = p; renderWork(); });
+  td.on('busy', (b) => { st.busy = b; renderWork(); });
   td.on('output', (e) => {
     if ($('#outPanel').hidden) return;
     const list = $('#outList');
@@ -3520,7 +3711,7 @@ async function setup() {
   });
   let changedTimer = null;
   td.on('repoChanged', ({ id }) => {
-    if (id !== st.rid || st.busy || st.progress) return;
+    if (id !== st.rid || current()) return;
     clearTimeout(changedTimer);
     changedTimer = setTimeout(() => refreshAll(), 300);
   });
@@ -3531,7 +3722,7 @@ async function setup() {
   // 回到這個畫面時重新讀取狀態（檔案可能在其他程式中修改過）
   let lastFocus = 0;
   const onBack = () => {
-    if (document.hidden || !st.rid || st.busy || st.progress || loading.depth) return;
+    if (document.hidden || !st.rid || current() || loading.depth) return;
     const now = Date.now();
     if (now - lastFocus < 1500) return;
     lastFocus = now;
@@ -3539,13 +3730,13 @@ async function setup() {
   };
   addEventListener('focus', onBack);
   document.addEventListener('visibilitychange', onBack);
-  setInterval(() => { if (!document.hidden && st.rid && !st.busy && !st.progress && !loading.depth && $('#modal').hidden) refresh(); }, 15000);
+  setInterval(() => { if (!document.hidden && st.rid && !current() && !loading.depth && $('#modal').hidden) refresh(); }, 15000);
 
   loading.step('讀取設定與儲存庫清單');
   st.info = await td.invoke('info');
   st.repos = st.info.repos;
   $('#gitVer').textContent = st.info.gitVersion ? st.info.gitVersion : '⚠️ 找不到 git：請先安裝 Git（https://git-scm.com），或在擴充設定中指定 git 執行檔位置。';
-  if (st.info.busy) { st.busy = st.info.busy; renderProgress(); }
+  if (st.info.busy) { st.busy = st.info.busy; renderWork(); }
   const last = st.repos.find((r) => r.id === st.info.lastRepo) ? st.info.lastRepo : (st.repos[0] && st.repos[0].id);
   await selectRepo(last || null);
   refreshTargets();

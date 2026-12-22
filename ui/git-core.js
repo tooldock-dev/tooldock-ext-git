@@ -10,6 +10,20 @@
 
   const escapeHtml = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+  /** 太長的名稱以「…」截斷；max 是顯示寬度（中日韓文字算 2）。用在 CSS 無法截斷的地方，例如原生下拉選單 */
+  function ellipsis(text, max) {
+    const s = String(text == null ? '' : text);
+    let w = 0;
+    let keep = ''; // 加上「…」後仍不超過 max 的部分
+    let open = true;
+    for (const ch of s) {
+      w += ch.codePointAt(0) >= 0x1100 ? 2 : 1;
+      if (w > max) return `${keep}…`;
+      if (open && w <= max - 1) keep += ch; else open = false;
+    }
+    return s;
+  }
+
   /* ───────────── 分支線圖 ───────────── */
 
   /**
@@ -433,7 +447,7 @@
   }
 
   return {
-    escapeHtml, layoutGraph, parseConflicts, resolveConflicts, resolved, hasMarkers, sideNames, splitKeep,
+    escapeHtml, ellipsis, layoutGraph, parseConflicts, resolveConflicts, resolved, hasMarkers, sideNames, splitKeep,
     formatDate, ago, toLines, diffLines, sideBySide, unified, fold, diffStats,
     normWs, rawLines, textHash, dominantEol, applyPartial, coversAll, buildTree,
   };

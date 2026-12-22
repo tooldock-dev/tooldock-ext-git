@@ -163,3 +163,12 @@ test('在終端機開啟：依平台與設定選擇指令', () => {
   assert.equal(T.plan('win32', 'C:\\r')[0].cmd, 'wt.exe');
   assert.equal(T.plan('linux', '/r')[0].cmd, 'x-terminal-emulator');
 });
+
+test('太長的名稱以「…」截斷，中文算兩格', () => {
+  assert.equal(C.ellipsis('short', 10), 'short');
+  assert.equal(C.ellipsis('abcdefghij', 10), 'abcdefghij');
+  assert.equal(C.ellipsis('abcdefghijk', 10), 'abcdefghi…');
+  assert.equal(C.ellipsis('專案名稱', 8), '專案名稱');
+  assert.equal(C.ellipsis('專案名稱很長', 8), '專案名…');
+  assert.equal(C.ellipsis(null, 8), '');
+});
